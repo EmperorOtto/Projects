@@ -1,0 +1,169 @@
+\documentclass[11pt, a4paper]{article}
+\usepackage[a4paper, margin=2cm]{geometry}
+\usepackage{fontspec}
+\usepackage[russian, bidi=basic, provide=*]{babel}
+\babelprovide[import, onchar=ids fonts]{russian}
+\babelfont{rm}{Noto Sans}
+\babelfont{tt}{Noto Sans Mono}
+\usepackage{amsmath}
+\usepackage{xltabular}
+\usepackage{amssymb}
+\usepackage{enumitem}
+\setlist[itemize]{label=-}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage[table]{xcolor}
+\usepackage{hyperref}
+
+\definecolor{primary}{HTML}{1E3A5F}
+\definecolor{accent}{HTML}{2B6CB0}
+\definecolor{subbg}{HTML}{F1F5F9}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=accent,
+    urlcolor=accent,
+    pdftitle={Симулятор рынка акций — Архитектура классов}
+}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+
+\begin{document}
+
+{\LARGE\bfseries\color{primary}Симулятор рынка акций}\\[4pt]
+\vspace{6pt}
+\hrule
+\vspace{12pt}
+
+\section{Идея проекта и принцип архитектуры}
+
+Приложение реализуется на языке \textbf{C\#} и запускается в терминале. В начале игровой сессии игрок получает стартовый капитал (\texttt{100\,000} руб.) и \texttt{30} игровых дней (\texttt{MaxDays}). Каждый игровой день игрок может покупать и продавать финансовые инструменты, следить за изменением котировок, получать дивиденды и купонные выплаты, а также просматривать аналитику портфеля. Цель игры --- накопить максимальный капитал к завершению последнего игрового дня.
+\begin{itemize}
+    \item \textbf{Ядро симуляции} (доменные модели, сервисы и \texttt{GameEngine}) не содержит вызовов \texttt{Console.WriteLine} или \texttt{Console.ReadLine} и полностью отвечает за расчёты, валидацию сделок и течение игрового времени.
+    \item \textbf{Слой представления} (\texttt{ConsoleUi / App}) является единственной точкой взаимодействия с пользователем и в дальнейшем заменяется на десктопный интерфейс без переписывания бизнес-логики.
+\end{itemize}
+
+\section{Игровой цикл и правила симуляции}
+
+\begin{enumerate}
+    \item Через текстовое меню в \texttt{ConsoleUi} игрок может просмотреть рынок, купить или продать бумаги, открыть портфель с аналитикой, перейти на следующий день или выйти из игры.
+    \item Для совершения сделки игрок указывает тикер инструмента и количество. Сервис \texttt{TradingService} проверяет корректность объёма (количество больше нуля), достаточность свободного остатка \texttt{Cash} при покупке и наличие необходимого количества бумаг в \texttt{Portfolio} при продаже.
+    \item При выборе перехода на следующий день \texttt{GameEngine} запускает шаг времени через \texttt{MarketService.NextDay()}:
+    \begin{itemize}
+        \item обновляются рыночные цены всех инструментов (\texttt{UpdatePrice()}) и фиксируются в \texttt{PriceHistory};
+        \item по акциям (\texttt{Stock}) при наступлении интервала выплаты (\texttt{DividendInterval}) начисляются дивиденды (\texttt{CalculateDividend()}) в \texttt{Portfolio.Cash};
+        \item по облигациям (\texttt{Bond}) уменьшается срок до погашения (\texttt{TickMaturity()}), начисляются купоны (\texttt{CalculateCoupon()}) по расписанию \texttt{CouponInterval}, а при достижении \texttt{DaysLeft == 0} облигация гасится с возвратом номинала \texttt{FaceValue} в \texttt{Portfolio.Cash}.
+    \end{itemize}
+    \item В финальный день (\texttt{CurrentDay == MaxDays}) торговля ещё доступна. При следующем переходе хода \texttt{GameState.IsGameOver()} возвращает \texttt{true}, симуляция завершается и выводится итоговый финансовый результат.
+\end{enumerate}
+
+\section{Спецификация классов и методов}
+
+\subsection{Финансовые инструменты}
+
+\begin{xltabular}{\textwidth}{>{\ttfamily\bfseries}l >{\ttfamily}l X}
+\toprule
+\rowcolor{subbg} \textbf{Элемент} & \textbf{Тип} & \textbf{Описание и ответственность} \\
+\midrule
+\multicolumn{3}{l}{\textbf{FinancialInstrument} \textit{(abstract class)} --- базовый класс всех торгуемых бумаг} \\
+\midrule
++ Ticker & string & Уникальный биржевой код бумаги (например, \texttt{TECH}, \texttt{FOOD}, \texttt{BOND}) \\
++ Name & string & Полное наименование финансового инструмента \\
++ CurrentPrice & decimal & Текущая рыночная цена за единицу (округляется до копеек) \\
++ PriceHistory & List<decimal> & История цен по завершённым игровым дням \\
++ UpdatePrice() & void & Изменяет \texttt{CurrentPrice} за шаг времени и сохраняет значение в \texttt{PriceHistory} \\
+\midrule
+\multicolumn{3}{l}{\textbf{Stock : FinancialInstrument} --- акция (долевой инструмент с дивидендами)} \\
+\midrule
++ DividendPerShare & decimal & Размер дивидендной выплаты на одну акцию \\
++ DividendInterval & int & Периодичность выплаты дивидендов (в игровых днях) \\
++ CalculateDividend() & decimal & Вычисляет размер дивидендной выплаты на одну акцию в текущий день \\
+\midrule
+\multicolumn{3}{l}{\textbf{Bond : FinancialInstrument} --- облигация (долговой инструмент с купонами и погашением)} \\
+\midrule
++ FaceValue & decimal & Номинальная стоимость облигации, возвращаемая при погашении \\
++ CouponAmount & decimal & Размер купонной выплаты на одну облигацию \\
++ CouponInterval & int & Периодичность выплаты купона (в игровых днях) \\
++ DaysLeft & int & Оставшееся количество дней до погашения облигации \\
++ CalculateCoupon() & decimal & Вычисляет размер купонной выплаты на одну облигацию в текущий день \\
++ TickMaturity() & void & Уменьшает счётчик \texttt{DaysLeft} на 1 день при переходе хода \\
+\bottomrule
+\end{xltabular}
+
+\subsection{Портфель игрока и состояние игры}
+
+\begin{xltabular}{\textwidth}{>{\ttfamily\bfseries}l >{\ttfamily}l X}
+\toprule
+\rowcolor{subbg} \textbf{Элемент} & \textbf{Тип} & \textbf{Описание и ответственность} \\
+\midrule
+\multicolumn{3}{l}{\textbf{PortfolioPosition} --- позиция по конкретному инструменту в портфеле} \\
+\midrule
++ Instrument & FinancialInstrument & Ссылка на финансовый инструмент на рынке \\
++ Quantity & decimal & Количество бумаг данного вида в портфеле \\
++ AvgBuyPrice & decimal & Средневзвешенная цена покупки одной бумаги \\
++ MarketValue() & decimal & Текущая рыночная стоимость позиции: $\text{Quantity} \times \text{CurrentPrice}$ \\
++ UnrealizedPnL() & decimal & Нереализованная прибыль/убыток: $(\text{CurrentPrice} - \text{AvgBuyPrice}) \times \text{Quantity}$ \\
+\midrule
+\multicolumn{3}{l}{\textbf{Portfolio} --- портфель и денежный счёт игрока} \\
+\midrule
++ Cash & decimal & Текущий остаток свободных денежных средств \\
++ Positions & Dictionary<...> & Словарь открытых позиций (\texttt{FinancialInstrument} $\rightarrow$ \texttt{PortfolioPosition}) \\
++ Buy(inst, qty) & void & Выполняет покупку: списывает \texttt{Cash} и пересчитывает \texttt{AvgBuyPrice} \\
++ Sell(inst, qty) & void & Выполняет продажу: зачисляет выручку в \texttt{Cash} и обновляет остаток \\
++ CanAfford(amount) & bool & Проверяет, достаточно ли свободных средств для совершения покупки \\
++ AddQuantity(...) & void & Добавляет бумаги в позицию или создаёт новую запись в \texttt{Positions} \\
++ RemoveQuantity(...) & void & Списывает бумаги из позиции и удаляет её при полном закрытии \\
+\midrule
+\multicolumn{3}{l}{\textbf{GameState} --- состояние текущей игровой сессии} \\
+\midrule
++ CurrentDay & int & Номер текущего игрового дня \\
++ MaxDays & int & Общая длительность игры в днях (по умолчанию \texttt{30}) \\
++ Instruments & List<...> & Список всех доступных на рынке инструментов (\texttt{FinancialInstrument}) \\
++ Portfolio & Portfolio & Экземпляр портфеля игрока \\
++ StartGame() & void & Инициализирует стартовый баланс, первый день и список бумаг на рынке \\
++ NextTurn() & void & Переводит счётчик времени \texttt{CurrentDay} на следующий день \\
++ IsGameOver() & bool & Возвращает \texttt{true}, когда достигнут предел дней (\texttt{CurrentDay > MaxDays}) \\
+\bottomrule
+\end{xltabular}
+
+\subsection{Сервисы, движок и слой представления}
+
+\begin{xltabular}{\textwidth}{>{\ttfamily\bfseries}l >{\ttfamily}l X}
+\toprule
+\rowcolor{subbg} \textbf{Класс / Метод} & \textbf{Сигнатура} & \textbf{Зона ответственности} \\
+\midrule
+\multicolumn{3}{l}{\textbf{TradingService} --- валидация и исполнение торговых операций} \\
+\midrule
++ Buy(...) & void / bool & Проверяет корректность запроса и баланс (\texttt{CanAfford}), вызывает \texttt{Portfolio.Buy()} \\
++ Sell(...) & void / bool & Проверяет наличие бумаги и объём в портфеле, вызывает \texttt{Portfolio.Sell()} \\
+\midrule
+\multicolumn{3}{l}{\textbf{MarketService} --- управление рыночной динамикой и выплатами} \\
+\midrule
++ NextDay(...) & void & Обновляет цены инструментов, начисляет дивиденды и купоны в \texttt{Cash}, обрабатывает погашение облигаций \\
+\midrule
+\multicolumn{3}{l}{\textbf{AnalyticsService} --- расчёт показателей эффективности и аналитики} \\
+\midrule
++ TotalCapital(...) & decimal & Считает общий капитал: $\text{Cash} + \sum \text{MarketValue()}$ \\
++ PnL(...) & decimal & Считает общую прибыль/убыток относительно стартового капитала и по позициям \\
+\midrule
+\multicolumn{3}{l}{\textbf{GameEngine} --- главный координатор игрового цикла} \\
+\midrule
++ Run() & void & Запускает игровую сессию и управляет основным циклом до окончания игры \\
++ ProcessTurn() & void & Обрабатывает действия игрока в течение дня и вызывает переход хода \\
+\midrule
+\multicolumn{3}{l}{\textbf{ConsoleUi / App} --- терминальный слой ввода-вывода} \\
+\midrule
++ Main() & void & Отрисовывает меню, рынок и отчёт по портфелю, считывает команды и передаёт их в \texttt{GameEngine} \\
+\bottomrule
+\end{xltabular}
+
+\section{Связи между классами (легенда)}
+
+\begin{itemize}
+    \item \textbf{Наследование (\texttt{: BaseClass}):} \texttt{Stock} и \texttt{Bond} наследуются от абстрактного класса \texttt{FinancialInstrument}.
+    \item \textbf{Композиция и владение:} \texttt{GameState} владеет объектом \texttt{Portfolio} и коллекцией \texttt{Instruments}; \texttt{Portfolio} владеет словарём \texttt{Positions}, каждый элемент \texttt{PortfolioPosition} ссылается на соответствующий \texttt{FinancialInstrument}.
+    \item \textbf{Зависимости и вызовы:} \texttt{ConsoleUi / App} обращается только к \texttt{GameEngine}; \texttt{GameEngine} координирует работу \texttt{TradingService}, \texttt{MarketService} и \texttt{AnalyticsService}, которые работают с \texttt{GameState} и \texttt{Portfolio}.
+\end{itemize}
+
+\end{document}
